@@ -155,13 +155,46 @@ enum PeerDiscovery {
     }
 
     @inline(never)
-    private static func offlinePeer(node: TSAccess.Node, cached: CachedPeerWOL?, recent: [String: String]) -> DesktopPeer? {
+    private static func offlinePeer(node: TSAccess.Node, url: URL?, cached: CachedPeerWOL?, recent: [String: String]) -> DesktopPeer? {
         let lastSeen = parseRFC3339(node.LastSeen)
         if let cached {
             return DesktopPeer(id: node.ID, name: recent[node.ID] ?? cached.name, available: false,
-                               deviceType: cached.deviceType, url: node.url, lan: cached.lan, lastSeen: lastSeen)
+                               deviceType: cached.deviceType, url: url, lan: cached.lan, lastSeen: lastSeen)
         }
-        return recent[node.ID].map { DesktopPeer(id: node.ID, name: $0, available: false, url: node.url, lastSeen: lastSeen) }
+        return recent[node.ID].map { DesktopPeer(id: node.ID, name: $0, available: false, url: url, lastSeen: lastSeen) }
+    }
+
+    /// Candidate desktop URLs in probe order: the private HTTPS Serve route when the tailnet
+    /// issues certificates, then Direct Network on the node's tailnet IPv4 address.
+    static func candidateURLs(for node: TSAccess.Node, httpsEnabled: Bool) -> [URL] {
+        var urls: [URL] = []
+        if httpsEnabled, let url = node.url { urls.append(url) }
+        if let direct = node.directURL() { urls.append(direct) }
+        return urls
+    }
+
+    private static func probe(
+        url: URL, node: TSAccess.Node, cached: CachedPeerWOL?, measureWarm: Bool
+    ) async -> DesktopPeer? {
+        let request = URLRequest(url: url.appendingPathComponent("api/device"),
+                                 cachePolicy: .reloadIgnoringLocalCacheData,
+                                 timeoutInterval: 2)
+        let started = CFAbsoluteTimeGetCurrent()
+        guard let (data, response) = try? await directSession.data(for: request) else { return nil }
+        let ms = max(1, Int(((CFAbsoluteTimeGetCurrent() - started) * 1000).rounded()))
+        guard let peer = parseOnlinePeer(data: data, response: response, node: node, url: url, cached: cached, latencyMs: ms) else {
+            return nil
+        }
+        // On background refreshes, measure one warm 1-RTT if the first probe paid cold connection cost.
+        guard ms > 100, measureWarm else { return peer }
+        let warmStart = CFAbsoluteTimeGetCurrent()
+        guard let (_, warmResp) = try? await directSession.data(for: request),
+              (warmResp as? HTTPURLResponse)?.statusCode == 200 else { return peer }
+        let warmMs = max(1, Int(((CFAbsoluteTimeGetCurrent() - warmStart) * 1000).rounded()))
+        return DesktopPeer(id: peer.id, name: peer.name, available: true,
+                           latencyMs: warmMs, networkPath: peer.networkPath,
+                           viewing: peer.viewing, deviceType: peer.deviceType,
+                           url: peer.url, lan: peer.lan)
     }
 
     @inline(never)
@@ -183,42 +216,28 @@ enum PeerDiscovery {
 
     static func discover(
         recent: [String: String],
-        nodes prefetchedNodes: [TSAccess.Node]? = nil,
+        tailnet prefetched: TSAccess.Tailnet? = nil,
         wolCacheURL: URL = SettingsStore.defaultURL,
         onPartial: (@Sendable ([DesktopPeer]) -> Void)? = nil
     ) async throws -> [DesktopPeer] {
-        let nodes = if let prefetchedNodes { prefetchedNodes } else { try await TSAccess.peers() }
+        let tailnet = if let prefetched { prefetched } else { try await TSAccess.tailnet() }
+        let nodes = tailnet.peers
         let desktopNodes = nodes.filter { ["macOS", "windows", "linux"].contains($0.OS) }
         let cachedWOL = WakeOnLAN.loadCachedPeers(from: wolCacheURL)
+        let measureWarm = onPartial == nil
         let probed: [DesktopPeer] = await withTaskGroup(of: DesktopPeer?.self) { group in
             for node in desktopNodes {
                 let cached = cachedWOL[node.ID]
+                let urls = candidateURLs(for: node, httpsEnabled: tailnet.httpsEnabled)
                 group.addTask {
-                    if node.Online, let url = node.url {
-                        let request = URLRequest(url: url.appendingPathComponent("api/device"),
-                                                 cachePolicy: .reloadIgnoringLocalCacheData,
-                                                 timeoutInterval: 2)
-                        let started = CFAbsoluteTimeGetCurrent()
-                        if let (data, response) = try? await directSession.data(for: request) {
-                            var ms = max(1, Int(((CFAbsoluteTimeGetCurrent() - started) * 1000).rounded()))
-                            if var peer = parseOnlinePeer(data: data, response: response, node: node, url: url, cached: cached, latencyMs: ms) {
-                                // On background refreshes, measure one warm 1-RTT if the first probe paid cold TCP+TLS cost.
-                                if ms > 100, onPartial == nil {
-                                    let warmStart = CFAbsoluteTimeGetCurrent()
-                                    if let (_, warmResp) = try? await directSession.data(for: request),
-                                       (warmResp as? HTTPURLResponse)?.statusCode == 200 {
-                                        ms = max(1, Int(((CFAbsoluteTimeGetCurrent() - warmStart) * 1000).rounded()))
-                                        peer = DesktopPeer(id: peer.id, name: peer.name, available: true,
-                                                           latencyMs: ms, networkPath: peer.networkPath,
-                                                           viewing: peer.viewing, deviceType: peer.deviceType,
-                                                           url: peer.url, lan: peer.lan)
-                                    }
-                                }
+                    if node.Online {
+                        for url in urls {
+                            if let peer = await probe(url: url, node: node, cached: cached, measureWarm: measureWarm) {
                                 return peer
                             }
                         }
                     }
-                    return offlinePeer(node: node, cached: cached, recent: recent)
+                    return offlinePeer(node: node, url: urls.first, cached: cached, recent: recent)
                 }
             }
             var peers: [DesktopPeer] = []

@@ -438,6 +438,15 @@ final class HubViewController: NSViewController {
             next = makeFooterIconButton(symbol: "exclamationmark.circle.fill", size: 15, tint: .systemOrange, tooltip: message, a11y: a11y) {
                 updater.retryInstall()
             }
+        case .idle where !updater.checksEnabled:
+            let versionLabel = HubTheme.makeLabel("v\(state.appVersion)", size: 12, weight: .medium, monospaced: true, color: .secondaryLabelColor)
+            versionLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+            let box = NSView()
+            box.translatesAutoresizingMaskIntoConstraints = false
+            box.addSubview(versionLabel)
+            versionLabel.translatesAutoresizingMaskIntoConstraints = false
+            versionLabel.pinEdges(to: box, horizontal: 6, vertical: 2)
+            next = box
         case .idle, .checking:
             let btn = makeFooterHoverControl(hoverTint: .labelColor, hoverAlpha: 0.06)
             let versionLabel = HubTheme.makeLabel("v\(state.appVersion)", size: 12, weight: .medium, monospaced: true, color: .secondaryLabelColor)

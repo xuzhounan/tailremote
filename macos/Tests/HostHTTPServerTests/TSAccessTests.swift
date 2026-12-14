@@ -159,6 +159,60 @@ final class TSAccessTests: XCTestCase {
         }
     }
 
+    func testValidateStatusWithoutCertDomainsListsHeadscalePeers() throws {
+        let json = """
+        {
+          "BackendState": "Running",
+          "Self": {
+            "ID": "self-1", "DNSName": "macbook.hs.example.", "OS": "macOS", "Online": true,
+            "TailscaleIPs": ["100.64.0.1", "fd7a:115c:a1e0::1"]
+          },
+          "CertDomains": null,
+          "Peer": {
+            "nodekey:a": {
+              "ID": "2", "DNSName": "mac-mini.hs.example.", "OS": "macOS", "Online": true,
+              "TailscaleIPs": ["fd7a:115c:a1e0::2", "100.64.0.2"],
+              "CurAddr": "192.168.1.20:41641", "Relay": "hkg", "LastSeen": "2026-12-01T08:00:00Z"
+            },
+            "nodekey:b": {
+              "ID": "3", "DNSName": "xznpc.hs.example.", "OS": "windows", "Online": false,
+              "TailscaleIPs": ["100.64.0.3"]
+            }
+          }
+        }
+        """
+        let validated = try TSAccess.validateStatus(data: Data(json.utf8))
+        XCTAssertNil(validated.url)
+        XCTAssertEqual(validated.addresses, ["100.64.0.1", "fd7a:115c:a1e0::1"])
+        let byID = Dictionary(uniqueKeysWithValues: validated.peers.map { ($0.ID, $0) })
+        let mini = try XCTUnwrap(byID["2"])
+        XCTAssertTrue(mini.Online)
+        XCTAssertEqual(mini.OS, "macOS")
+        XCTAssertEqual(mini.networkPath, "direct")
+        XCTAssertNotNil(PeerDiscovery.parseRFC3339(mini.LastSeen))
+        XCTAssertEqual(mini.directURL()?.absoluteString, "http://100.64.0.2:7444")
+        XCTAssertEqual(byID["3"]?.Online, false)
+
+        // Without certificates only Direct on the tailnet IPv4 is probed; with them HTTPS goes first.
+        XCTAssertEqual(PeerDiscovery.candidateURLs(for: mini, httpsEnabled: false).map(\.absoluteString),
+                       ["http://100.64.0.2:7444"])
+        XCTAssertEqual(PeerDiscovery.candidateURLs(for: mini, httpsEnabled: true).map(\.absoluteString),
+                       ["https://mac-mini.hs.example:7443", "http://100.64.0.2:7444"])
+    }
+
+    func testValidateStatusWithCertDomainsKeepsHTTPSURL() throws {
+        let json = """
+        {
+          "BackendState": "Running",
+          "Self": {"ID": "self-1", "DNSName": "mac.tail12345.ts.net.", "OS": "macOS", "Online": true, "TailscaleIPs": ["100.64.0.1"]},
+          "CertDomains": ["mac.tail12345.ts.net"]
+        }
+        """
+        let validated = try TSAccess.validateStatus(data: Data(json.utf8))
+        XCTAssertEqual(validated.url?.absoluteString, "https://mac.tail12345.ts.net:7443")
+        XCTAssertTrue(validated.peers.isEmpty)
+    }
+
     func testValidateStatusStartingBackendIsTransientReconnecting() throws {
         let starting = #"{"BackendState":"Starting"}"#
         XCTAssertThrowsError(try TSAccess.validateStatus(data: Data(starting.utf8))) { error in

@@ -81,7 +81,7 @@ final class UpdaterMenuTests: XCTestCase {
     private var updater: AppUpdater!
     private var initialWindowIDs: Set<ObjectIdentifier> = []
     var fixtureRoot: URL!
-    private var defaultExecutableURL: URL!
+    var defaultExecutableURL: URL!
 
     override func setUp() async throws {
         try await super.setUp()

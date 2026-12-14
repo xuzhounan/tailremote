@@ -298,5 +298,7 @@ final class WakeOnLANTests: XCTestCase {
 
         XCTAssertEqual(SettingsStore.loadSkippedUpdateVersion(from: url), "1.2.3")
         XCTAssertEqual(WakeOnLAN.loadCachedPeers(from: url)["node-1"]?.mac, "10:20:30:40:50:60")
+        let mode = (try? FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? NSNumber)?.intValue
+        XCTAssertEqual(mode, 0o600, "settings.json holds the Direct passcode")
     }
 }

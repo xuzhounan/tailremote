@@ -533,10 +533,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         openingPeerIDs.append(id)
         defer { openingPeerIDs.removeAll { $0 == id } }
         do {
-            let nodes = try await TSAccess.peers()
-            guard let node = nodes.first(where: { $0.ID == id && $0.Online }),
-                  let url = node.url else { throw CocoaError(.fileNoSuchFile) }
-            let peerName = peers.first { $0.id == id }?.name ?? fallbackTitle
+            // Discovery already probed the reachable URL (HTTPS Serve or Direct on the tailnet IP).
+            guard let peer = peers.first(where: { $0.id == id && $0.available }),
+                  let url = peer.url else { throw CocoaError(.fileNoSuchFile) }
+            let peerName = peer.name
             let result = await openViewerURL(url, peerName: peerName)
             if result.opened {
                 recent[id] = peerName

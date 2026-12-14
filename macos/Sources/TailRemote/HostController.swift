@@ -143,7 +143,7 @@ final class HostController {
                     "deviceType": Self.localDeviceType,
                     "viewing": media.hasViewer(address: req.clientIP),
                 ]
-                if !req.direct {
+                if !req.direct || req.tailnetPeer {
                     devicePayload["lan"] = WakeOnLAN.activeLANInterfaces().map(\.dictionary)
                 }
                 response = devicePayload
@@ -158,7 +158,7 @@ final class HostController {
                 var status: [String: Any] = [
                     "name": deviceName,
                     "platform": "macos",
-                    "url": access?.url.absoluteString as Any,
+                    "url": access?.url?.absoluteString as Any,
                     "sameDevice": req.local || (!req.direct && req.clientIP.map { access?.addresses.contains($0) == true } == true),
                     "networkError": networkError as Any, "displayError": displayError as Any,
                     "screenRecording": permissions["screen"] ?? false,
@@ -193,7 +193,7 @@ final class HostController {
                                 break
                             }
                         }
-                        let discovered = hasLocalMatch ? [] : ((try? await PeerDiscovery.discover(recent: [:], nodes: access?.peers)) ?? [])
+                        let discovered = hasLocalMatch ? [] : ((try? await PeerDiscovery.discover(recent: [:], tailnet: access?.tailnet)) ?? [])
                         result = try await WakeOnLAN.wakeInterfaces(
                             targetInterfaces, onlinePeers: discovered, localDeviceName: deviceName, localLANs: localLANs
                         )

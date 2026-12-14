@@ -4,7 +4,9 @@ import Foundation
 
 @MainActor
 final class AppUpdater {
-    static let shared = AppUpdater()
+    /// Self-built app: never poll the upstream release manifest.
+    static let shared = AppUpdater(checksEnabled: false)
+    static let checksDisabledMessage = "Update checks are disabled in this build."
     static let didChangeNotification = Notification.Name("TailRemoteAppUpdaterDidChange")
 
     static let manifestURL = URL(string: "https://updates.tailremote.com/latest.json")!
@@ -30,11 +32,15 @@ final class AppUpdater {
     private let makeSessionConfiguration: () -> URLSessionConfiguration
     private let executableURLProvider: @Sendable () -> URL?
     private let cachedInitialVersion: String?
+    /// Whether this updater may contact the release manifest at all.
+    let checksEnabled: Bool
 
     init(
+        checksEnabled: Bool = true,
         makeSessionConfiguration: @escaping () -> URLSessionConfiguration = { .ephemeral },
         executableURLProvider: @escaping @Sendable () -> URL? = { InstalledAppBundle.currentProcessExecutableURL() }
     ) {
+        self.checksEnabled = checksEnabled
         self.makeSessionConfiguration = makeSessionConfiguration
         self.executableURLProvider = executableURLProvider
         self.cachedInitialVersion = InstalledAppBundle.resolve(executableURL: executableURLProvider())?.version
@@ -101,7 +107,7 @@ final class AppUpdater {
     }
 
     func startAutomaticChecks() {
-        guard periodicTask == nil else { return }
+        guard checksEnabled, periodicTask == nil else { return }
         periodicTask = Task { [weak self] in
             // Delay initial check so startup stays snappy.
             try? await Task.sleep(for: .seconds(6))
@@ -113,7 +119,7 @@ final class AppUpdater {
     }
 
     func checkIfStale(minInterval: TimeInterval = 30 * 60) {
-        guard Date().timeIntervalSince(lastCheckedAt) >= minInterval else { return }
+        guard checksEnabled, Date().timeIntervalSince(lastCheckedAt) >= minInterval else { return }
         Task { [weak self] in
             await self?.checkForUpdates(manual: false)
         }
@@ -121,6 +127,7 @@ final class AppUpdater {
 
     @discardableResult
     func checkForUpdates(manual: Bool, showAlerts: Bool = true) async -> String? {
+        guard checksEnabled else { return manual ? Self.checksDisabledMessage : nil }
         switch state {
         case .checking, .downloading, .verifying, .installing:
             return nil

@@ -173,6 +173,55 @@ enum DirectNetwork {
     }
 }
 
+/// Tailnet peer addresses that may use Direct Network without a passcode.
+/// Backed by `tailscale status --json` with a short TTL so HTTP requests do not fork the CLI;
+/// an unknown address may trigger one refresh per cooldown. Fetch failures clear the list.
+actor TailnetPeerAllowlist {
+    typealias Fetch = @Sendable () async throws -> Set<String>
+
+    static let ttl: TimeInterval = 20
+    static let missCooldown: TimeInterval = 3
+
+    private let fetch: Fetch
+    private let now: @Sendable () -> Date
+    private var ips: Set<String> = []
+    private var fetchedAt: Date = .distantPast
+    private var inFlight: Task<Set<String>, Never>?
+
+    init(fetch: @escaping Fetch = TailnetPeerAllowlist.livePeerIPs, now: @escaping @Sendable () -> Date = Date.init) {
+        self.fetch = fetch
+        self.now = now
+    }
+
+    static let livePeerIPs: Fetch = {
+        Set(try await TSAccess.peers().flatMap { $0.TailscaleIPs ?? [] })
+    }
+
+    func contains(_ clientIP: String) async -> Bool {
+        let ip = clientIP.hasPrefix("::ffff:") ? String(clientIP.dropFirst(7)) : clientIP
+        let age = now().timeIntervalSince(fetchedAt)
+        if age >= Self.ttl || (!ips.contains(ip) && age >= Self.missCooldown) {
+            await refresh()
+        }
+        return ips.contains(ip)
+    }
+
+    private func refresh() async {
+        let task: Task<Set<String>, Never>
+        if let inFlight {
+            task = inFlight
+        } else {
+            let fetch = self.fetch
+            task = Task { (try? await fetch()) ?? [] }
+            inFlight = task
+        }
+        let result = await task.value
+        if inFlight == task { inFlight = nil }
+        ips = result
+        fetchedAt = now()
+    }
+}
+
 enum JSONObject {
     static func decode(_ data: Data) throws -> [String: Any] {
         guard let obj = try? JSONSerialization.jsonObject(with: data),
@@ -288,5 +337,7 @@ enum SettingsStore {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let data = try JSONSerialization.data(withJSONObject: dict, options: [.prettyPrinted, .sortedKeys])
         try data.write(to: url, options: .atomic)
+        // Holds the Direct Network passcode: readable by the current user only.
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 }

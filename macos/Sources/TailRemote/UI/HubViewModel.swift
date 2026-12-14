@@ -255,7 +255,7 @@ final class HubViewModel {
     func refreshLocal() {
         performBatch {
             deviceName = Host.current().localizedName ?? "Mac"
-            remoteURL = host.access?.url.absoluteString
+            remoteURL = host.access?.url?.absoluteString
             networkError = host.networkError
             displayError = host.displayError
             let perms = PlatformPermissions.status()
@@ -335,7 +335,7 @@ final class HubViewModel {
         do {
             let found = try await PeerDiscovery.discover(
                 recent: readRecent(),
-                nodes: access.peers,
+                tailnet: access.tailnet,
                 onPartial: onPartial
             )
             let merged = reconcileViewing(found, since: startEpoch)

@@ -1,6 +1,8 @@
 import Foundation
 
-/// TailRemote receives HTTPS signaling through a private Tailscale Serve route.
+/// TailRemote receives HTTPS signaling through a private Tailscale Serve route when the
+/// tailnet issues HTTPS certificates. Tailnets without certificates (for example Headscale)
+/// skip Serve and reach desktops over Direct Network on their tailnet address instead.
 /// The media socket is negotiated separately using the host's tailnet address.
 struct TSAccess: Sendable {
     static let localPort: UInt16 = 17581
@@ -8,9 +10,18 @@ struct TSAccess: Sendable {
     static let localURL = URL(string: "http://\(localAuthority)")!
     static let remotePort = 7443
 
-    let url: URL
+    /// Private Serve URL; nil when the tailnet has no HTTPS certificates.
+    let url: URL?
     let addresses: [String]
     let peers: [Node]
+
+    var tailnet: Tailnet { Tailnet(peers: peers, httpsEnabled: url != nil) }
+
+    /// Peer list plus whether peers can be reached through their HTTPS Serve route.
+    struct Tailnet: Sendable {
+        let peers: [Node]
+        let httpsEnabled: Bool
+    }
 
     struct AccessError: LocalizedError, Equatable {
         let errorDescription: String?
@@ -25,8 +36,7 @@ struct TSAccess: Sendable {
     }
 
     struct ValidatedStatus: Sendable {
-        let url: URL
-        let host: String
+        let url: URL?
         let addresses: [String]
         let certDomains: [String]
         let peers: [Node]
@@ -93,6 +103,12 @@ struct TSAccess: Sendable {
             return host.isEmpty ? nil : URL(string: "https://\(host):\(TSAccess.remotePort)")
         }
 
+        /// Direct Network URL on the node's tailnet IPv4 address.
+        func directURL(port: UInt16 = DirectNetworkConfig.defaultPort) -> URL? {
+            guard let ip = TailscaleIPs?.first(where: { !$0.contains(":") }) else { return nil }
+            return URL(string: DirectNetwork.baseURL(ip: ip, port: port))
+        }
+
         var networkPath: String? {
             if let cur = CurAddr?.trimmingCharacters(in: .whitespacesAndNewlines), !cur.isEmpty {
                 return "direct"
@@ -139,6 +155,9 @@ struct TSAccess: Sendable {
             }
             self.CertDomains = dict["CertDomains"] as? [String]
         }
+
+        var httpsEnabled: Bool { !(CertDomains ?? []).isEmpty }
+        var peers: [Node] { Array((Peer ?? [:]).values) }
     }
 
     static let defaultCandidatePaths = [
@@ -230,9 +249,13 @@ struct TSAccess: Sendable {
     }
 
     static func peers() async throws -> [Node] {
+        try await tailnet().peers
+    }
+
+    static func tailnet() async throws -> Tailnet {
         try await Task.detached(priority: .utility) {
             let state = try status(executable())
-            return Array((state.Peer ?? [:]).values)
+            return Tailnet(peers: state.peers, httpsEnabled: state.httpsEnabled)
         }.value
     }
 
@@ -244,29 +267,30 @@ struct TSAccess: Sendable {
         guard state.BackendState == "Running" else {
             throw AccessError("Connect to Tailscale.")
         }
-        guard let node = state.Self, let addresses = node.TailscaleIPs,
-              !addresses.isEmpty, let url = node.url, let host = url.host else {
+        guard let node = state.Self, let addresses = node.TailscaleIPs, !addresses.isEmpty,
+              !state.httpsEnabled || node.url != nil else {
             throw AccessError("A Tailscale address and DNS name are required for HTTPS.")
         }
         guard node.Online else {
             throw AccessError.reconnecting
         }
-        guard let certDomains = state.CertDomains, !certDomains.isEmpty else {
-            throw AccessError("Enable MagicDNS and HTTPS Certificates in your Tailscale Admin Console (https://login.tailscale.com/admin/dns).")
-        }
+        // Without HTTPS certificates (e.g. Headscale) the tailnet is still usable:
+        // peers are listed and reached over Direct Network on their tailnet IPs.
         return ValidatedStatus(
-            url: url,
-            host: host,
+            url: state.httpsEnabled ? node.url : nil,
             addresses: addresses,
-            certDomains: certDomains,
-            peers: Array((state.Peer ?? [:]).values)
+            certDomains: state.CertDomains ?? [],
+            peers: state.peers
         )
     }
 
     private static func configure() throws -> TSAccess {
         let cli = try executable()
         let validated = try validateStatus(data: run(cli, ["status", "--json"]))
-        let authority = "\(validated.host):\(remotePort)"
+        guard let url = validated.url, let host = url.host else {
+            return TSAccess(url: nil, addresses: validated.addresses, peers: validated.peers)
+        }
+        let authority = "\(host):\(remotePort)"
         let config = try JSONObject.decode(run(cli, ["serve", "status", "--json"]))
         let allowFunnel = config["AllowFunnel"] as? [String: Any]
         guard (allowFunnel.flatMap { JSONObject.bool($0, authority) }) != true else {
@@ -285,7 +309,7 @@ struct TSAccess: Sendable {
         } else {
             _ = try run(cli, ["serve", "--bg", "--https=\(remotePort)", localURL.absoluteString])
         }
-        return TSAccess(url: validated.url, addresses: validated.addresses, peers: validated.peers)
+        return TSAccess(url: url, addresses: validated.addresses, peers: validated.peers)
     }
 
     private static func run(_ executable: String, _ arguments: [String]) throws -> Data {

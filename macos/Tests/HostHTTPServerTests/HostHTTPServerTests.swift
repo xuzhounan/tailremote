@@ -22,6 +22,8 @@ final class HostHTTPServerTests: XCTestCase {
     private var task: Task<Void, Error>!
     private var port: UInt16 = 0
     private let secret = "contract-test-passcode"
+    /// Addresses the fake `tailscale status` reports as tailnet peers (tests connect from 127.0.0.1).
+    private let tailnetIPs = Locked<Set<String>>([])
     private var authority: String { "127.0.0.1:\(port)" }
     var origin: String { "http://\(authority)" }
     private let index = Data("<!doctype html><title>HTTP contract fixture</title>".utf8)
@@ -45,7 +47,7 @@ final class HostHTTPServerTests: XCTestCase {
                 "method": request.method, "path": request.path, "size": request.body.count,
                 "sha256": digest(request.body), "local": request.local, "direct": request.direct,
                 "clientIP": request.clientIP ?? "", "host": request.hostHeader ?? "",
-                "token": request.directToken ?? ""
+                "token": request.directToken ?? "", "tailnetPeer": request.tailnetPeer
             ])
         }, createUpload: { name, destination, relPath, transferId, isDirectory, destinationPath in
             try await HTTPFileIO.run {
@@ -61,7 +63,7 @@ final class HostHTTPServerTests: XCTestCase {
             }
         }, downloadLookup: { token in
             token == "known" ? (download, "文件 café.png") : nil
-        })
+        }, tailnetPeers: TailnetPeerAllowlist(fetch: { [tailnetIPs] in tailnetIPs.value }))
         let instance = server!
         task = Task { try await instance.run() }
         try await instance.waitUntilListening()
@@ -141,7 +143,8 @@ final class HostHTTPServerTests: XCTestCase {
             },
             downloadLookup: downloadLookup,
             appleTouchIconProvider: appleTouchIconProvider,
-            pacer: pacer
+            pacer: pacer,
+            tailnetPeers: TailnetPeerAllowlist(fetch: { [] })
         )
         let serverTask = Task { try await instance.run() }
         do {
@@ -389,6 +392,95 @@ final class HostHTTPServerTests: XCTestCase {
         let auth = try request("/api/auth", method: "POST", headers: ["origin": directOrigin], body: Data("{\"token\":\"\(secret)\"}".utf8), on: directPort)
         XCTAssertEqual(auth.status, 200)
         XCTAssertNotNil(auth.headers["set-cookie"])
+    }
+
+    func testDirectTailnetPeerSkipsPasscodeButKeepsFunnelAndOriginGuards() async throws {
+        tailnetIPs.value = ["127.0.0.1"]
+        let directPort = try unusedPort()
+        try await direct(directPort)
+        let device = try request("/api/device", on: directPort)
+        XCTAssertEqual(device.status, 200)
+        XCTAssertEqual(device.json["direct"] as? Bool, true)
+        XCTAssertEqual(device.json["tailnetPeer"] as? Bool, true)
+        XCTAssertNil(device.headers["set-cookie"])
+        let directOrigin = "http://127.0.0.1:\(directPort)"
+        XCTAssertEqual(try request("/api/offer", method: "POST", headers: ["Origin": directOrigin], body: Data("{}".utf8), on: directPort).status, 200)
+        XCTAssertEqual(try request("/api/offer", method: "POST", body: Data("{}".utf8), on: directPort).status, 403)
+        XCTAssertEqual(try request("/api/offer", method: "POST", headers: ["Origin": "http://evil.test"], on: directPort).status, 403)
+        XCTAssertEqual(try request("/api/device", headers: ["Tailscale-Funnel-Request": "?1"], on: directPort).status, 403)
+        // A valid cookie is still a passcode login, not a tailnet-peer grant.
+        let cookie = try request("/api/device", headers: ["Cookie": "tr_direct=\(secret)"], on: directPort)
+        XCTAssertEqual(cookie.json["tailnetPeer"] as? Bool, false)
+    }
+
+    func testDirectNonTailnetPeerStillNeedsPasscodeAndRateLimit() async throws {
+        tailnetIPs.value = ["100.64.0.9"]
+        let directPort = try unusedPort()
+        try await direct(directPort)
+        // Forwarded headers naming a tailnet peer are ignored; only the socket address counts.
+        let spoofed = try request("/api/device", headers: ["X-Forwarded-For": "100.64.0.9"], on: directPort)
+        XCTAssertEqual(spoofed.status, 401)
+        XCTAssertEqual(spoofed.json["authRequired"] as? Bool, true)
+        for attempt in 0..<6 {
+            let response = try request("/api/auth", method: "POST", headers: [
+                "Origin": "http://127.0.0.1:\(directPort)", "X-Forwarded-For": "100.64.0.9"
+            ], body: Data("{\"token\":\"wrong\"}".utf8), on: directPort)
+            XCTAssertEqual(response.status, attempt < 5 ? 401 : 429)
+        }
+        XCTAssertEqual(try request("/api/device", on: directPort).status, 401)
+    }
+
+    func testTailnetPeerAllowlistCachesAndRefreshesOnMissAfterCooldown() async {
+        let fetches = Locked(0)
+        let peers = Locked<Set<String>>(["100.64.0.2"])
+        let clock = Locked(Date(timeIntervalSince1970: 1_000_000))
+        let allowlist = TailnetPeerAllowlist(fetch: {
+            fetches.withLock { $0 += 1 }
+            return peers.value
+        }, now: { clock.value })
+        func advance(_ seconds: TimeInterval) { clock.withLock { $0 += seconds } }
+
+        let first = await allowlist.contains("100.64.0.2")
+        XCTAssertTrue(first)
+        let mapped = await allowlist.contains("::ffff:100.64.0.2")
+        XCTAssertTrue(mapped)
+        XCTAssertEqual(fetches.value, 1)
+
+        // A miss inside the cooldown does not fork the CLI again.
+        peers.value = ["100.64.0.2", "100.64.0.3"]
+        let missInCooldown = await allowlist.contains("100.64.0.3")
+        XCTAssertFalse(missInCooldown)
+        XCTAssertEqual(fetches.value, 1)
+        advance(TailnetPeerAllowlist.missCooldown)
+        let missAfterCooldown = await allowlist.contains("100.64.0.3")
+        XCTAssertTrue(missAfterCooldown)
+        XCTAssertEqual(fetches.value, 2)
+
+        // Hits are served from cache until the TTL expires; then removed peers drop out.
+        peers.value = []
+        advance(TailnetPeerAllowlist.ttl - 1)
+        let cachedHit = await allowlist.contains("100.64.0.2")
+        XCTAssertTrue(cachedHit)
+        XCTAssertEqual(fetches.value, 2)
+        advance(1)
+        let expired = await allowlist.contains("100.64.0.2")
+        XCTAssertFalse(expired)
+        XCTAssertEqual(fetches.value, 3)
+    }
+
+    func testTailnetPeerAllowlistFailsClosedWhenStatusFails() async {
+        let failing = Locked(false)
+        let clock = Locked(Date(timeIntervalSince1970: 1_000_000))
+        let allowlist = TailnetPeerAllowlist(fetch: {
+            if failing.value { throw TSAccess.AccessError("Connect to Tailscale.") }
+            return ["100.64.0.2"]
+        }, now: { clock.value })
+        let before = await allowlist.contains("100.64.0.2")
+        XCTAssertTrue(before)
+        failing.value = true
+        clock.withLock { $0 += TailnetPeerAllowlist.ttl }
+        let after = await allowlist.contains("100.64.0.2")
+        XCTAssertFalse(after)
     }
 
     func testDirectFileRoutesRequireCookieAndMatchingOrigin() async throws {

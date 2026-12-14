@@ -214,13 +214,13 @@ enum TailRemoteCLI {
         var discoveryError: String?
         Task {
             do {
-                let nodes = try await TSAccess.peers()
-                let peers = try await PeerDiscovery.discover(recent: [:])
+                let tailnet = try await TSAccess.tailnet()
+                let peers = try await PeerDiscovery.discover(recent: [:], tailnet: tailnet)
                 var byID: [String: TSAccess.Node] = [:]
-                for n in nodes { byID[n.ID] = n }
+                for n in tailnet.peers { byID[n.ID] = n }
                 lines = peers.compactMap { peer -> String? in
                     let node = byID[peer.id]
-                    let url = node?.url?.absoluteString ?? ""
+                    let url = peer.url?.absoluteString ?? ""
                     var meta: [String] = []
                     if let os = node?.OS, !os.isEmpty { meta.append(os) }
                     meta.append(peer.available ? "online" : "offline")

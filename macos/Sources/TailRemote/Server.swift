@@ -13,6 +13,8 @@ struct HostRequest: Sendable {
     let clientIP: String?
     let hostHeader: String?
     let query: [String: String]
+    /// Direct request from a known tailnet peer address (authenticated without a passcode).
+    let tailnetPeer: Bool
 
     init(
         method: String,
@@ -23,7 +25,8 @@ struct HostRequest: Sendable {
         directToken: String?,
         clientIP: String?,
         hostHeader: String?,
-        query: [String: String] = [:]
+        query: [String: String] = [:],
+        tailnetPeer: Bool = false
     ) {
         self.method = method
         self.path = path
@@ -34,6 +37,7 @@ struct HostRequest: Sendable {
         self.clientIP = clientIP
         self.hostHeader = hostHeader
         self.query = query
+        self.tailnetPeer = tailnetPeer
     }
 }
 
@@ -96,6 +100,7 @@ actor HostHTTPServer {
     private var directConfig = DirectNetworkConfig()
     private var directGeneration: UInt64 = 0
     private var authFailures: [String: [Date]] = [:]
+    private let tailnetPeers: TailnetPeerAllowlist
 
     private let webRoot: URL
     private let handler: Handler
@@ -148,9 +153,11 @@ actor HostHTTPServer {
         createUpload: @escaping UploadCreator,
         downloadLookup: @escaping DownloadLookup,
         appleTouchIconProvider: (@Sendable () -> Data?)? = nil,
-        pacer: HTTPTransferPacer = .shared
+        pacer: HTTPTransferPacer = .shared,
+        tailnetPeers: TailnetPeerAllowlist = TailnetPeerAllowlist()
     ) {
         self.pacer = pacer
+        self.tailnetPeers = tailnetPeers
         self.listener = TailHTTPServer(host: "127.0.0.1", port: port, pacer: pacer)
         self.webRoot = webRoot
         self.handler = handler
@@ -313,12 +320,23 @@ actor HostHTTPServer {
             return await handleDirectAuth(request, peerIP: peerIP)
         }
 
-        let authenticated = isDirectAuthenticated(request)
+        // Known tailnet peers (by socket address, never forwarded headers) skip the passcode;
+        // every other address still needs the cookie and stays rate limited on /api/auth.
+        var tailnetPeer = false
+        var authenticated = isDirectAuthenticated(request)
+        if !authenticated {
+            tailnetPeer = await tailnetPeers.contains(peerIP)
+            guard directConfig.enabled, !directConfig.token.isEmpty else {
+                return .error("Direct Network is disabled.", status: 403)
+            }
+            authenticated = tailnetPeer
+        }
         if request.path.hasPrefix("/api/"), !authenticated {
             return .error("Authentication required.", status: 401, authRequired: true)
         }
 
-        return await response(to: request, local: false, direct: true, origin: origin, clientIP: peerIP, hostHeader: host, inlineStatus: authenticated)
+        return await response(to: request, local: false, direct: true, origin: origin, clientIP: peerIP, hostHeader: host,
+                              inlineStatus: authenticated, tailnetPeer: tailnetPeer)
     }
 
     private func makeBootstrapResponse(base: HostResponse, path: String, token: String) -> HostResponse {
@@ -557,7 +575,8 @@ actor HostHTTPServer {
         return inlined.data(using: .utf8)!
     }
 
-    private func response(to request: HTTPRequest, local: Bool, direct: Bool, origin: String, clientIP: String?, hostHeader: String?, inlineStatus: Bool = true) async -> HostResponse {
+    private func response(to request: HTTPRequest, local: Bool, direct: Bool, origin: String, clientIP: String?, hostHeader: String?,
+                          inlineStatus: Bool = true, tailnetPeer: Bool = false) async -> HostResponse {
         if request.path == "/api/files/upload" && request.method == "POST" {
             guard originMatches(request.headers["origin"], expected: origin) else {
                 return .error("Open this action from TailRemote.", status: 403)
@@ -584,7 +603,8 @@ actor HostHTTPServer {
                     directToken: token,
                     clientIP: clientIP,
                     hostHeader: hostHeader,
-                    query: request.query
+                    query: request.query,
+                    tailnetPeer: tailnetPeer
                 )
                 return try await handler(input)
             } catch HTTPBodyError.payloadTooLarge {
@@ -611,7 +631,8 @@ actor HostHTTPServer {
                    direct: direct,
                    directToken: direct ? directConfig.token : nil,
                    clientIP: clientIP,
-                   hostHeader: hostHeader
+                   hostHeader: hostHeader,
+                   tailnetPeer: tailnetPeer
                )),
                statusResp.status == 200,
                let inlined = Self.inlineStatusHTML(body, statusJSON: statusResp.body) {

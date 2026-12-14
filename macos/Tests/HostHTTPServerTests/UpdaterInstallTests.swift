@@ -15,6 +15,36 @@ extension UpdaterMenuTests {
         XCTAssertFalse(SemVer.isNewer("garbage", than: "2.0.0"))
     }
 
+    func testDisabledUpdaterNeverContactsManifest() async throws {
+        let execURL = try XCTUnwrap(defaultExecutableURL)
+        let disabled = AppUpdater(
+            checksEnabled: false,
+            makeSessionConfiguration: {
+                let config = URLSessionConfiguration.ephemeral
+                config.protocolClasses = [StubUpdaterURLProtocol.self]
+                return config
+            },
+            executableURLProvider: { execURL }
+        )
+        let networkHit = Locked(false)
+        let newer = manifestJSON(version: "9.0.0")
+        StubUpdaterURLProtocol.installHandler { _, proto in
+            networkHit.value = true
+            proto.respond(headers: ["Content-Type": "application/json"], data: newer)
+        }
+        let automatic = await disabled.checkForUpdates(manual: false, showAlerts: false)
+        XCTAssertNil(automatic)
+        let manual = await disabled.checkForUpdates(manual: true, showAlerts: false)
+        XCTAssertEqual(manual, AppUpdater.checksDisabledMessage)
+        disabled.checkIfStale(minInterval: 0)
+        disabled.startAutomaticChecks()
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(disabled.state, .idle)
+        XCTAssertFalse(networkHit.value)
+        XCTAssertFalse(disabled.installAvailableForRemote())
+        XCTAssertEqual(disabled.remoteStatusPayload()["state"] as? String, "idle")
+    }
+
     func testExecutableSymlinkResolutionAndEqualVersionRejection() async throws {
         let fm = FileManager.default
         let realAppsDir = fixtureRoot.appendingPathComponent("RealApps", isDirectory: true)
