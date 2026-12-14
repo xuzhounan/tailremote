@@ -117,6 +117,33 @@ enum DirectNetwork {
         return active.first?.address
     }
 
+    /// DNS-rebinding guard: the Host header must name this Mac (an active interface address,
+    /// loopback, or its MagicDNS name) on the Direct port. Any other domain is refused.
+    static func isAllowedHost(_ authority: String, port: UInt16, tailnetHostName: String?, localAddresses: [String]) -> Bool {
+        var host = authority.lowercased()
+        var portText: Substring?
+        if host.hasPrefix("[") {
+            guard let end = host.firstIndex(of: "]") else { return false }
+            let rest = host[host.index(after: end)...]
+            if !rest.isEmpty {
+                guard rest.hasPrefix(":") else { return false }
+                portText = rest.dropFirst()
+            }
+            host = String(host[host.index(after: host.startIndex)..<end])
+        } else {
+            let parts = host.split(separator: ":", omittingEmptySubsequences: false)
+            guard parts.count <= 2 else { return false }
+            if parts.count == 2 { portText = parts[1] }
+            host = String(parts[0])
+        }
+        if let portText, UInt16(portText) != port { return false }
+        if host.hasSuffix(".") { host.removeLast() }
+        guard !host.isEmpty else { return false }
+        if host == "127.0.0.1" || host == "localhost" || host == "::1" { return true }
+        if let tailnetHostName, host == tailnetHostName { return true }
+        return localAddresses.contains(host)
+    }
+
     static func shareURL(ip: String, port: UInt16, token: String) -> String {
         "http://\(ip):\(port)/?token=\(token)"
     }
@@ -186,9 +213,9 @@ actor TailnetPeerAllowlist {
     private let now: @Sendable () -> Date
     private var ips: Set<String> = []
     private var fetchedAt: Date = .distantPast
-    private var inFlight: Task<Set<String>, Never>?
+    private var inFlight: Task<Void, Never>?
 
-    init(fetch: @escaping Fetch = TailnetPeerAllowlist.livePeerIPs, now: @escaping @Sendable () -> Date = Date.init) {
+    init(fetch: @escaping Fetch = TailnetPeerAllowlist.livePeerIPs, now: @escaping @Sendable () -> Date = { Date() }) {
         self.fetch = fetch
         self.now = now
     }
@@ -206,19 +233,25 @@ actor TailnetPeerAllowlist {
         return ips.contains(ip)
     }
 
+    /// Concurrent misses share one fetch; the shared task applies its result once, before any waiter resumes.
     private func refresh() async {
-        let task: Task<Set<String>, Never>
         if let inFlight {
-            task = inFlight
-        } else {
-            let fetch = self.fetch
-            task = Task { (try? await fetch()) ?? [] }
-            inFlight = task
+            await inFlight.value
+            return
         }
-        let result = await task.value
-        if inFlight == task { inFlight = nil }
+        let fetch = self.fetch
+        let task = Task {
+            let result = (try? await fetch()) ?? []
+            self.apply(result)
+        }
+        inFlight = task
+        await task.value
+    }
+
+    private func apply(_ result: Set<String>) {
         ips = result
         fetchedAt = now()
+        inFlight = nil
     }
 }
 
@@ -334,10 +367,22 @@ enum SettingsStore {
     }
 
     private static func writeDictionaryUnlocked(_ dict: [String: Any], to url: URL) throws {
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let directory = url.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let data = try JSONSerialization.data(withJSONObject: dict, options: [.prettyPrinted, .sortedKeys])
-        try data.write(to: url, options: .atomic)
-        // Holds the Direct Network passcode: readable by the current user only.
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        // Holds the Direct Network passcode: create the temp file 0600 so it is never
+        // world-readable, then atomically rename it over the target.
+        let temp = directory.appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
+        let fd = open(temp.path, O_WRONLY | O_CREAT | O_EXCL | O_TRUNC, 0o600)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        do {
+            try handle.write(contentsOf: data)
+            try handle.close()
+            guard rename(temp.path, url.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        } catch {
+            unlink(temp.path)
+            throw error
+        }
     }
 }

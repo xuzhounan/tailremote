@@ -183,6 +183,7 @@ final class TSAccessTests: XCTestCase {
         """
         let validated = try TSAccess.validateStatus(data: Data(json.utf8))
         XCTAssertNil(validated.url)
+        XCTAssertEqual(validated.hostName, "macbook.hs.example")
         XCTAssertEqual(validated.addresses, ["100.64.0.1", "fd7a:115c:a1e0::1"])
         let byID = Dictionary(uniqueKeysWithValues: validated.peers.map { ($0.ID, $0) })
         let mini = try XCTUnwrap(byID["2"])
@@ -230,6 +231,7 @@ final class TSAccessTests: XCTestCase {
     func testConnectWithGraceRecoversSilentlyOnSingleTransientFailureWhileConnected() async throws {
         let expected = TSAccess(
             url: URL(string: "https://mac.tail12345.ts.net:7443")!,
+            hostName: "mac.tail12345.ts.net",
             addresses: ["100.64.0.1"],
             peers: []
         )

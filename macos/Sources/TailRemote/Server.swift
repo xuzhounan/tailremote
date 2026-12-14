@@ -108,6 +108,7 @@ actor HostHTTPServer {
     private let downloadLookup: DownloadLookup
     private let appleTouchIconProvider: (@Sendable () -> Data?)?
     private var remoteOrigin: String?
+    private var tailnetHostName: String?
 
     /// Thread-safe lazily-cached 180×180 PNG rendered once from `TailRemote.icns` in the app bundle.
     static let cachedAppleTouchIconPNG: Data? = {
@@ -167,6 +168,7 @@ actor HostHTTPServer {
     }
 
     func setRemoteURL(_ url: URL?) { remoteOrigin = url?.absoluteString }
+    func setTailnetHostName(_ name: String?) { tailnetHostName = name }
     func waitUntilListening() async throws { try await listener.waitUntilListening() }
 
     var listeningPort: UInt16? {
@@ -290,6 +292,10 @@ actor HostHTTPServer {
         guard headers["tailscale-funnel-request"] == nil,
               let host = headers["host"], !host.isEmpty else {
             return .error("Direct connection required.", status: 403)
+        }
+        guard DirectNetwork.isAllowedHost(host, port: directConfig.port, tailnetHostName: tailnetHostName,
+                                          localAddresses: DirectNetwork.interfaces().map(\.address)) else {
+            return .error("Unknown host.", status: 403)
         }
 
         // Direct Network listener is plain HTTP exposed directly on LAN/VPN; never trust

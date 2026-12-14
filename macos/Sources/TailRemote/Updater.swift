@@ -218,6 +218,7 @@ final class AppUpdater {
     }
 
     func retryInstall() {
+        guard checksEnabled else { return }
         switch state {
         case .checking, .downloading, .verifying, .installing:
             return

@@ -91,7 +91,7 @@ enum TailRemoteCLI {
     // MARK: - Commands
 
     private static func runStart(args: [String]) -> Int32 {
-        if let status = fetchStatus(), status["url"] as? String != nil {
+        if let status = fetchStatus(), status["url"] as? String != nil || status["tailnetConnected"] as? Bool == true {
             return emitStatus(status, includePeers: false)
         }
 
@@ -116,6 +116,10 @@ enum TailRemoteCLI {
                     return emitStatus(status, includePeers: false)
                 }
                 if let err = status["networkError"] as? String, !err.isEmpty {
+                    return emitStatus(status, includePeers: false)
+                }
+                // Connected tailnet without HTTPS certificates (e.g. Headscale): no Serve URL will come.
+                if status["tailnetConnected"] as? Bool == true {
                     return emitStatus(status, includePeers: false)
                 }
             }
@@ -455,7 +459,10 @@ enum TailRemoteCLI {
         let tailscaleReady = url?.isEmpty == false && networkError == nil
         let directReady = directEnabled && direct?["listening"] as? Bool == true && !directURLs.isEmpty && direct?["error"] == nil
         if !tailscaleReady && !directReady {
-            actions.append((direct?["error"] as? String) ?? networkError ?? "Connect Tailscale and enable HTTPS on your tailnet, or enable Direct Network (`tailremote direct on`).")
+            let noHTTPS = status["tailnetConnected"] as? Bool == true && networkError == nil
+                ? "Your tailnet has no HTTPS certificates (e.g. Headscale). Enable Direct Network (`tailremote direct on`) to connect over tailnet IPs."
+                : nil
+            actions.append((direct?["error"] as? String) ?? networkError ?? noHTTPS ?? "Connect Tailscale and enable HTTPS on your tailnet, or enable Direct Network (`tailremote direct on`).")
         }
         if displays.isEmpty {
             actions.append("No display detected. Run `tailremote display add --width 1920 --height 1080 --hidpi` to create a virtual display.")

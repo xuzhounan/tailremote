@@ -9,6 +9,8 @@ struct HubState: Equatable {
     let languageCode: String
     let deviceName: String
     let remoteURL: String?
+    /// Tailnet is connected; with a nil `remoteURL` it has no HTTPS certificates (e.g. Headscale).
+    let tailnetConnected: Bool
     let networkError: String?
     let displayError: String?
     let screenRecording: Bool
@@ -64,6 +66,9 @@ final class HubViewModel {
     }
     var remoteURL: String? {
         didSet { if remoteURL != oldValue { notifyChange() } }
+    }
+    var tailnetConnected = false {
+        didSet { if tailnetConnected != oldValue { notifyChange() } }
     }
     var networkError: String? {
         didSet { if networkError != oldValue { notifyChange() } }
@@ -204,6 +209,7 @@ final class HubViewModel {
             languageCode: AppLanguage.shared.resolvedCode,
             deviceName: deviceName,
             remoteURL: remoteURL,
+            tailnetConnected: tailnetConnected,
             networkError: networkError,
             displayError: displayError,
             screenRecording: screenRecording,
@@ -256,6 +262,7 @@ final class HubViewModel {
         performBatch {
             deviceName = Host.current().localizedName ?? "Mac"
             remoteURL = host.access?.url?.absoluteString
+            tailnetConnected = host.access != nil
             networkError = host.networkError
             displayError = host.displayError
             let perms = PlatformPermissions.status()

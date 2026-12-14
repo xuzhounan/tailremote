@@ -65,6 +65,7 @@ extension AppLanguage {
     share.copyLink
     tailscale.httpsRequired
     tailscale.openConsole
+    tailscale.noHTTPS
     direct.title
     direct.active
     direct.inactive
@@ -136,6 +137,7 @@ extension AppLanguage {
         Copy Link
         Enable HTTPS Certificates in Tailscale Admin
         Open Console
+        Connected to your tailnet without HTTPS certificates. Use Direct Network to connect.
         Direct Network
         All interfaces active · choose an address to share
         Also allow Wi-Fi, EasyTier, NetBird, or WireGuard
@@ -205,6 +207,7 @@ extension AppLanguage {
         复制链接
         请在 Tailscale 控制台开启 HTTPS 证书
         打开控制台
+        已连接 Tailnet，但没有 HTTPS 证书，请使用直连网络连接。
         直连网络
         所有网卡已启用 · 选择要分享的地址
         同时支持 Wi-Fi、EasyTier、NetBird 或 WireGuard
@@ -274,6 +277,7 @@ extension AppLanguage {
         複製連結
         請在 Tailscale 控制台開啟 HTTPS 憑證
         開啟控制台
+        已連線 Tailnet，但沒有 HTTPS 憑證，請使用直連網路連線。
         直連網路
         所有介面已啟用 · 選擇要分享的位址
         同時支援 Wi-Fi、EasyTier、NetBird 或 WireGuard
@@ -343,6 +347,7 @@ extension AppLanguage {
         リンクをコピー
         Tailscale 管理画面で HTTPS 証明書を有効にしてください
         管理画面を開く
+        Tailnet に接続済みですが HTTPS 証明書がありません。ダイレクト接続を使用してください。
         ダイレクト接続
         全インターフェース有効 · 共有するアドレスを選択
         Wi-Fi、EasyTier、NetBird、WireGuard にも対応
@@ -412,6 +417,7 @@ extension AppLanguage {
         링크 복사
         Tailscale 관리 콘솔에서 HTTPS 인증서를 활성화하세요
         콘솔 열기
+        Tailnet에 연결되었지만 HTTPS 인증서가 없습니다. 직접 연결을 사용하세요.
         직접 네트워크
         모든 인터페이스 활성 · 공유할 주소 선택
         Wi-Fi, EasyTier, NetBird 또는 WireGuard 허용
@@ -481,6 +487,7 @@ extension AppLanguage {
         Link kopieren
         HTTPS-Zertifikate in der Tailscale-Konsole aktivieren
         Konsole öffnen
+        Mit dem Tailnet verbunden, aber ohne HTTPS-Zertifikate. Verwende das Direktnetzwerk.
         Direktnetzwerk
         Alle Schnittstellen aktiv · Adresse zum Teilen wählen
         Auch WLAN, EasyTier, NetBird oder WireGuard zulassen
@@ -550,6 +557,7 @@ extension AppLanguage {
         Copier le lien
         Activez les certificats HTTPS dans la console Tailscale
         Ouvrir la console
+        Connecté au tailnet sans certificats HTTPS. Utilisez le réseau direct.
         Réseau direct
         Toutes les interfaces actives · choisissez une adresse
         Autoriser aussi Wi-Fi, EasyTier, NetBird ou WireGuard
@@ -619,6 +627,7 @@ extension AppLanguage {
         Copiar enlace
         Activa los certificados HTTPS en la consola de Tailscale
         Abrir consola
+        Conectado a la tailnet sin certificados HTTPS. Usa la red directa.
         Red directa
         Todas las interfaces activas · elige una dirección
         Permitir también Wi-Fi, EasyTier, NetBird o WireGuard
@@ -688,6 +697,7 @@ extension AppLanguage {
         Copiar link
         Ative os certificados HTTPS no console do Tailscale
         Abrir console
+        Conectado à tailnet sem certificados HTTPS. Use a rede direta.
         Rede direta
         Todas as interfaces ativas · escolha um endereço
         Permitir também Wi-Fi, EasyTier, NetBird ou WireGuard

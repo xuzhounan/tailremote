@@ -166,6 +166,29 @@ final class WakeOnLANTests: XCTestCase {
     }
 
     @MainActor
+    func testDirectTailnetPeerMayWakeAndSeesLANButPasscodeClientsDoNot() async throws {
+        let host = HostController()
+        func request(_ method: String, _ path: String, body: String = "", tailnetPeer: Bool) -> HostRequest {
+            HostRequest(method: method, path: path, body: Data(body.utf8), local: false, direct: true,
+                        directToken: "tok", clientIP: tailnetPeer ? "100.64.0.2" : "192.168.1.50",
+                        hostHeader: "100.64.0.1:7444", tailnetPeer: tailnetPeer)
+        }
+        // Passcode-only Direct clients stay blocked from WoL; tailnet peers reach input validation.
+        let lanWake = await host.handle(request("POST", "/api/wake", body: #"{"mac":"bad"}"#, tailnetPeer: false))
+        XCTAssertEqual(lanWake.status, 403)
+        let peerWake = await host.handle(request("POST", "/api/wake", body: #"{"mac":"bad"}"#, tailnetPeer: true))
+        XCTAssertEqual(peerWake.status, 400)
+
+        let lanDevice = try JSONObject.decode(await host.handle(request("GET", "/api/device", tailnetPeer: false)).body)
+        XCTAssertNil(lanDevice["lan"])
+        XCTAssertNil(lanDevice["token"])
+        let peerDevice = try JSONObject.decode(await host.handle(request("GET", "/api/device", tailnetPeer: true)).body)
+        XCTAssertEqual(peerDevice["service"] as? String, "tailremote")
+        XCTAssertNotNil(peerDevice["lan"])
+        XCTAssertNil(peerDevice["token"])
+    }
+
+    @MainActor
     func testWakeEndpointRejectsDirectNetworkAndInvalidInput() async {
         let host = HostController()
         let directReq = HostRequest(

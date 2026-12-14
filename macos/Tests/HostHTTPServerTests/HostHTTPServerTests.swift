@@ -413,6 +413,39 @@ final class HostHTTPServerTests: XCTestCase {
         XCTAssertEqual(cookie.json["tailnetPeer"] as? Bool, false)
     }
 
+    func testDirectRejectsDNSRebindingHostEvenFromTailnetPeer() async throws {
+        tailnetIPs.value = ["127.0.0.1"]
+        let directPort = try unusedPort()
+        try await direct(directPort)
+        let evil = "rebind.evil:\(directPort)"
+        for path in ["/api/device", "/"] {
+            let response = try request(path, headers: ["Host": evil, "Origin": "http://\(evil)"], on: directPort)
+            XCTAssertEqual(response.status, 403, path)
+        }
+        let post = try request("/api/offer", method: "POST", headers: ["Host": evil, "Origin": "http://\(evil)"],
+                               body: Data("{}".utf8), on: directPort)
+        XCTAssertEqual(post.status, 403)
+        // Passcode bootstrap is refused on a foreign Host too.
+        XCTAssertEqual(try request("/?token=\(secret)", headers: ["Host": evil], on: directPort).status, 403)
+        // Wrong port on a local address is refused; the local address on the Direct port works.
+        XCTAssertEqual(try request("/api/device", headers: ["Host": "127.0.0.1:1"], on: directPort).status, 403)
+        XCTAssertEqual(try request("/api/device", headers: ["Host": "127.0.0.1:\(directPort)"], on: directPort).status, 200)
+    }
+
+    func testDirectAllowedHostParsing() {
+        let local = ["192.168.1.10", "100.64.0.1"]
+        func ok(_ host: String) -> Bool {
+            DirectNetwork.isAllowedHost(host, port: 7444, tailnetHostName: "mac.hs.example", localAddresses: local)
+        }
+        for host in ["192.168.1.10:7444", "100.64.0.1:7444", "100.64.0.1", "MAC.hs.example.:7444", "localhost:7444", "[::1]:7444"] {
+            XCTAssertTrue(ok(host), host)
+        }
+        for host in ["rebind.evil:7444", "192.168.1.11:7444", "100.64.0.1:7443", "100.64.0.1:", "mac.hs.example.evil:7444",
+                     "fe80::1:7444", "[::1]x", "", ":7444"] {
+            XCTAssertFalse(ok(host), host)
+        }
+    }
+
     func testDirectNonTailnetPeerStillNeedsPasscodeAndRateLimit() async throws {
         tailnetIPs.value = ["100.64.0.9"]
         let directPort = try unusedPort()

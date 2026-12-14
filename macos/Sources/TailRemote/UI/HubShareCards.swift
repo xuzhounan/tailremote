@@ -379,6 +379,9 @@ final class TailscaleShareCard {
         } else if state.remoteURL != nil {
             subtitleLabel.stringValue = lang.t("share.scanOrCopy")
             subtitleLabel.textColor = .secondaryLabelColor
+        } else if state.tailnetConnected {
+            subtitleLabel.stringValue = lang.t("tailscale.noHTTPS")
+            subtitleLabel.textColor = .secondaryLabelColor
         } else {
             subtitleLabel.stringValue = lang.t("share.connecting")
             subtitleLabel.textColor = .secondaryLabelColor

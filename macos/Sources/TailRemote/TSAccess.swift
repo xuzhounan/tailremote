@@ -12,6 +12,8 @@ struct TSAccess: Sendable {
 
     /// Private Serve URL; nil when the tailnet has no HTTPS certificates.
     let url: URL?
+    /// This Mac's MagicDNS name without the trailing dot, lowercased.
+    let hostName: String?
     let addresses: [String]
     let peers: [Node]
 
@@ -37,6 +39,7 @@ struct TSAccess: Sendable {
 
     struct ValidatedStatus: Sendable {
         let url: URL?
+        let hostName: String?
         let addresses: [String]
         let certDomains: [String]
         let peers: [Node]
@@ -278,6 +281,7 @@ struct TSAccess: Sendable {
         // peers are listed and reached over Direct Network on their tailnet IPs.
         return ValidatedStatus(
             url: state.httpsEnabled ? node.url : nil,
+            hostName: node.url?.host?.lowercased(),
             addresses: addresses,
             certDomains: state.CertDomains ?? [],
             peers: state.peers
@@ -288,7 +292,7 @@ struct TSAccess: Sendable {
         let cli = try executable()
         let validated = try validateStatus(data: run(cli, ["status", "--json"]))
         guard let url = validated.url, let host = url.host else {
-            return TSAccess(url: nil, addresses: validated.addresses, peers: validated.peers)
+            return TSAccess(url: nil, hostName: validated.hostName, addresses: validated.addresses, peers: validated.peers)
         }
         let authority = "\(host):\(remotePort)"
         let config = try JSONObject.decode(run(cli, ["serve", "status", "--json"]))
@@ -309,7 +313,7 @@ struct TSAccess: Sendable {
         } else {
             _ = try run(cli, ["serve", "--bg", "--https=\(remotePort)", localURL.absoluteString])
         }
-        return TSAccess(url: url, addresses: validated.addresses, peers: validated.peers)
+        return TSAccess(url: url, hostName: validated.hostName, addresses: validated.addresses, peers: validated.peers)
     }
 
     private static func run(_ executable: String, _ arguments: [String]) throws -> Data {

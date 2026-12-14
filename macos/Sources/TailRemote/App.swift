@@ -226,6 +226,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let access = try await TSAccess.connectWithGrace(wasConnected: wasConnected)
             guard !Task.isCancelled else { return host.access != nil }
             await server.setRemoteURL(access.url)
+            await server.setTailnetHostName(access.hostName)
             host.access = access
             host.networkError = nil
         } catch is CancellationError {
@@ -233,6 +234,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } catch {
             guard !Task.isCancelled else { return host.access != nil }
             await server.setRemoteURL(nil)
+            await server.setTailnetHostName(nil)
             host.access = nil
             host.networkError = error.localizedDescription
             if logErrors {

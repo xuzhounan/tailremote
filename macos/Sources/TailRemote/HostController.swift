@@ -159,6 +159,7 @@ final class HostController {
                     "name": deviceName,
                     "platform": "macos",
                     "url": access?.url?.absoluteString as Any,
+                    "tailnetConnected": access != nil,
                     "sameDevice": req.local || (!req.direct && req.clientIP.map { access?.addresses.contains($0) == true } == true),
                     "networkError": networkError as Any, "displayError": displayError as Any,
                     "screenRecording": permissions["screen"] ?? false,
@@ -171,14 +172,14 @@ final class HostController {
                     "direct": directStatusPayload(includeToken: req.local),
                     "lan": localLANs.map(\.dictionary)
                 ]
-                if !req.direct {
+                if !req.direct || req.tailnetPeer {
                     let wakeable = wakeablePeersPayload(localLANs: localLANs)
                     if !wakeable.isEmpty { status["wakeablePeers"] = wakeable }
                 }
                 if let error = media.lastSessionError { status["lastSessionError"] = error }
                 response = status
             case ("POST", "/api/wake"):
-                guard !req.direct else { throw PlatformError("Tailnet access required.", status: 403) }
+                guard !req.direct || req.tailnetPeer else { throw PlatformError("Tailnet access required.", status: 403) }
                 let body = try JSONObject.decode(req.body)
                 let result: WakeResult
                 if req.local, let peerQuery = try JSONObject.optString(body, "peer"), !peerQuery.isEmpty {
@@ -281,7 +282,17 @@ final class HostController {
                             throw PlatformError("No active IPv4 interface available for Direct Network.", status: 500)
                         }
                         hostIPs = [hostIP]
-                        viewer = nil
+                        // Tailnet peers on Direct (e.g. Headscale) are still known nodes: record
+                        // them as the viewer so viewing state and reverse-control checks work.
+                        if req.tailnetPeer {
+                            if let cached = (try? access?.cachedLink(from: req.clientIP)) ?? nil {
+                                viewer = cached.viewer
+                            } else {
+                                viewer = (try? await TSAccess.link(from: req.clientIP))?.viewer
+                            }
+                        } else {
+                            viewer = nil
+                        }
                     } else {
                         let link: TSAccess.Link
                         if let cached = try access?.cachedLink(from: req.clientIP) {
