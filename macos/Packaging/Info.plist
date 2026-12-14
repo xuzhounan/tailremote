@@ -26,6 +26,13 @@
     <true/>
     <key>NSLocalNetworkUsageDescription</key>
     <string>TailRemote connects your browser to this Mac over your Tailscale network.</string>
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsArbitraryLoads</key>
+        <true/>
+        <key>NSAllowsLocalNetworking</key>
+        <true/>
+    </dict>
     <key>NSAudioCaptureUsageDescription</key>
     <string>Stream this Mac’s system audio when the viewer turns sound on.</string>
 </dict>
